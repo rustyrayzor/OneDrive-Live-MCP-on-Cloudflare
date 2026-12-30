@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "assessmentAtUtc": "2026-12-29T22:08:06.05975-05:00",
+  "reviewDueAtUtc": "2027-01-28T22:08:06.05975-05:00",
+  "criteriaReviewedAtUtc": {
+    "git": "2026-12-29T22:08:06.05975-05:00",
+    "localInstructions": "2026-12-29T22:08:06.05975-05:00",
+    "contributionGuidance": "2026-12-29T22:08:06.05975-05:00",
+    "ignores": "2026-12-29T22:08:06.05975-05:00",
+    "qualityChecks": "2026-12-29T22:08:06.05975-05:00",
+    "ci": "2026-12-29T22:08:06.05975-05:00",
+    "githubIntegration": "2026-12-29T22:08:06.05975-05:00",
+    "branchProtection": "2026-12-29T22:08:06.05975-05:00",
+    "secretHandling": "2026-12-29T22:08:06.05975-05:00"
+  },
+  "workflowStatus": "partial",
+  "criteria": {
+    "git": "verified",
+    "localInstructions": "verified",
+    "contributionGuidance": "verified",
+    "ignores": "verified",
+    "qualityChecks": "verified",
+    "ci": "prepared",
+    "githubIntegration": "verified",
+    "branchProtection": "unverified",
+    "secretHandling": "verified"
+  },
+  "knownGaps": [
+    "Personal branch protection is not enabled.",
+    "Check remote CI on the change branch."
+  ],
+  "evidence": {
+    "git": "Verified local Git status and repository owner",
+    "localInstructions": "AGENTS.md",
+    "contributionGuidance": "CONTRIBUTING.md",
+    "ignores": ".gitignore",
+    "qualityChecks": "TypeScript and MCP tests plus bundled Worker simulation",
+    "ci": ".github/workflows/check.yml",
+    "githubIntegration": "Verified origin via authenticated GitHub API",
+    "branchProtection": "Branch is unprotected with no active rules",
+    "secretHandling": "Deployment config and secrets excluded. CI uses only synthetic data."
+  },
+  "verification": [
+    "npm run check",
+    "npm run test:worker",
+    "python scripts/check-office.py"
+  ],
+  "policyDigest": "7cf5017f4c855001590614497d1783ce10ef3a6dc9553bae068d75bc5afd7d45",
+  "gitIdentity": {
+    "validGit": true,
+    "githubRepository": "rustyrayzor/OneDrive-Live-MCP-on-Cloudflare",
+    "originConfigured": true,
+    "originIdentityDigest": "ea1bd21eecc910f35b1c94ad39b02a7fee806ac78232a0e70e31a1bae4a75d70",
+    "trackedSensitiveNames": [],
+    "defaultBranch": "personal"
+  },
+  "fingerprints": {
+    ".gitignore": {
+      "sha256": "7310e4a16f0af7f4892f0ed41c1d2957e029a224ff0fb9ecde7eb0272b1f1e09",
+      "area": "secret-and-output-exclusions"
+    },
+    "AGENTS.md": {
+      "sha256": "2a336385d2e922a792ec38523af1af0f55624bd013c3b548755bdf34847a5d00",
+      "area": "instructions"
+    },
+    "CONTRIBUTING.md": {
+      "sha256": "b0d07de39241940fde587cb15bb168ef488f3d1bf2f79a6dc0b33d0de5af6df1",
+      "area": "workflow-guidance"
+    },
+    "package-lock.json": {
+      "sha256": "add697c301b079be7c54b4882fb9fabd03a62a977f141c1c1cd18a03a7c4aa7a",
+      "area": "runtime-and-verification-configuration"
+    },
+    "package.json": {
+      "sha256": "243573ff588f2a68d61c32d13e6cc588efd18f4b48dec4d85821283097e8b801",
+      "area": "runtime-and-verification-configuration"
+    },
+    "README.md": {
+      "sha256": "15d509e9da67abfe07bea9ce0b7c412053061f825ad07a6e9fceceee42c6637b",
+      "area": "workflow-guidance"
+    },
+    "tsconfig.json": {
+      "sha256": "0ca5e84b89c5a39bf7111581a3cd1314ccc5ae7bc7bdc2c68048256cdaa2385c",
+      "area": "runtime-and-verification-configuration"
+    },
+    "wrangler.jsonc": {
+      "sha256": "c65f520bee79b3f32ff19abb1fb2ba87f3d8410e4918b8e55817e767c37138ed",
+      "area": "deployment-configuration"
+    },
+    ".github/pull_request_template.md": {
+      "sha256": "b79df5b2a1cb266e78f7ed3e5aad5dca28f13980357907ed12d80549a380040d",
+      "area": "workflow-guidance"
+    },
+    ".github/workflows/check.yml": {
+      "sha256": "6b8b3797378dfeddea1c515b1beb9bd6b025b7e387042809ac277b39fcb83271",
+      "area": "ci"
+    }
+  }
+}

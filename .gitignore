@@ -1,0 +1,12 @@
+node_modules/
+.wrangler/
+dist*/
+.env*
+.dev.vars*
+*.log
+*.pem
+*.pfx
+*.key
+*.dpapi
+wrangler.local.jsonc
+*.tsbuildinfo

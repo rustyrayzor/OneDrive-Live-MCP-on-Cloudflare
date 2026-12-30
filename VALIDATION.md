@@ -1,20 +1,11 @@
 # Validation
 
-Validated in a clean Linux build environment on 2026-07-17:
+Run `npm run check` for TypeScript and Node tests. Run `npm run test:worker` for bundled Worker tests with simulated OAuth clients, Microsoft and Graph. Run `python scripts/check-office.py` with python-docx and openpyxl installed for independent document verification. No production account or fixture containing real data is needed.
 
-- `npm ci` completed from the committed lockfile.
-- `npm run type-check` passed.
-- `npm test` passed: 24 tests across OAuth-state and CSRF suites.
-- `npm audit --audit-level=high` reported zero vulnerabilities.
-- `wrangler deploy --dry-run` bundled successfully with placeholder values replaced in a temporary copy.
-- The dry-run recognized both Durable Objects, KV, Workers AI, and all tracked environment variables.
-- Repository scan found no original account ID, KV namespace ID, Worker hostname, folder name, email address, patch archive, backup directory, `.wrangler` state, or `node_modules` intended for publication.
+## Live acceptance
 
-Not performed because it requires the repository owner’s accounts and interactive consent:
-
-- live Cloudflare deployment;
-- Microsoft Entra authorization;
-- ChatGPT connector registration;
-- live Microsoft Graph search and document read.
-
-Those acceptance steps are documented in `docs/DEPLOYMENT.md`.
+1. Verify the Worker version, discovery issuer, endpoints, PKCE and anonymous rejection. Check the limits presented in the consent page.
+2. Authenticate interactively with a test folder containing a known harmless document. Confirm `onedrive_status` and the 10-tool read catalog. Browse, search, read the test document and compare its downloaded bytes. Verify denial outside the selected folder with an approved fixture.
+3. Check refresh after expiry, client disconnection and Microsoft revocation.
+4. With explicit authorization for edits, reconnect in write mode and expect 23 tools. Verify writes only against disposable targets. Check metadata and content independently. Do not test invitations or public links without specific authorization.
+5. Verify each intended gateway client independently. Report any untested clients and features.
