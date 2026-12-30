@@ -14,6 +14,37 @@ import {
  * DO request serialization makes put/get/consume atomic without KV eventual consistency.
  */
 export class AuthState extends DurableObject {
+  // Order deadlines lexically, so each alarm can bound the work it performs.
+  private async save(key: string, envelope: StoredEnvelope) {
+    const deadline = envelope.expiresAt;
+    if (!deadline || !Number.isSafeInteger(deadline)) throw new Error("Missing expiry");
+    await this.ctx.storage.transaction(async (tx) => {
+      await tx.put(key, envelope);
+      await tx.put("expiry:" + deadline + ":" + key, key);
+      const scheduled = await tx.getAlarm();
+      if (scheduled === null || scheduled > deadline) await tx.setAlarm(deadline);
+    });
+  }
+
+  async alarm() {
+    await this.ctx.storage.transaction(async (tx) => {
+      const now = Date.now();
+      const entries = await tx.list<string>({ prefix: "expiry:", limit: 100 });
+      for (const [index, key] of entries) {
+        const deadline = Number(index.split(":")[1]);
+        if (deadline > now) {
+          await tx.setAlarm(deadline);
+          return;
+        }
+        const current = await tx.get<StoredEnvelope>(key);
+        // A token may have been refreshed since this deadline was scheduled.
+        if (current?.expiresAt && current.expiresAt <= now) await tx.delete(key);
+        await tx.delete(index);
+      }
+      if (entries.size === 100) await tx.setAlarm(now + 1000);
+    });
+  }
+
   async fetch(request: Request): Promise<Response> {
     if (request.method !== "POST") {
       return Response.json(
@@ -54,15 +85,12 @@ export class AuthState extends DurableObject {
     const kind = body.kind as AuthStateKind;
     const id = String(body.id ?? "");
     const value = String(body.value ?? "");
-    const expiresAt =
-      body.expiresAt === null || body.expiresAt === undefined
-        ? null
-        : Number(body.expiresAt);
+    const expiresAt = body.expiresAt === null || body.expiresAt === undefined ? null : Number(body.expiresAt);
     if (!kind || !id || !value) {
       return { ok: false, found: false, expired: false, stage: "put_invalid" };
     }
     const envelope: StoredEnvelope = { kind, value, expiresAt };
-    await this.ctx.storage.put(keyFor(kind, id), envelope);
+    await this.save(keyFor(kind, id), envelope);
     return { ok: true, found: true, expired: false, stage: `put_${kind}` };
   }
 
@@ -73,11 +101,14 @@ export class AuthState extends DurableObject {
       return { ok: false, found: false, expired: false, stage: "consume_invalid" };
     }
     const key = keyFor(kind, id);
-    const envelope = await this.ctx.storage.get<StoredEnvelope>(key);
+    const envelope = await this.ctx.storage.transaction(async (tx) => {
+      const value = await tx.get<StoredEnvelope>(key);
+      if (value) await tx.delete(key);
+      return value;
+    });
     if (!envelope) {
       return { ok: false, found: false, expired: false, stage: `consume_${kind}_missing` };
     }
-    await this.ctx.storage.delete(key);
     if (envelope.expiresAt !== null && envelope.expiresAt <= Date.now()) {
       return { ok: false, found: true, expired: true, stage: `consume_${kind}_expired` };
     }
@@ -99,7 +130,7 @@ export class AuthState extends DurableObject {
     const map = new Map<string, StoredEnvelope>();
     const result = putTokenEnvelope(map, userId, sealed);
     const envelope = map.get(keyFor("ms-token", userId));
-    if (envelope) await this.ctx.storage.put(keyFor("ms-token", userId), envelope);
+    if (envelope) await this.save(keyFor("ms-token", userId), envelope);
     return result;
   }
 

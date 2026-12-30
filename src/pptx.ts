@@ -26,7 +26,11 @@ function xmlToText(xml: string): string {
   );
 
   if (textRuns.length > 0) {
-    return textRuns.join(" ").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    return textRuns
+      .join(" ")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
   }
 
   return decodeXmlEntities(withBreaks.replace(/<[^>]+>/g, " "))
@@ -41,7 +45,16 @@ function numericOrder(path: string): number {
 }
 
 export function extractPptxText(buffer: ArrayBuffer): string {
-  const files = unzipSync(new Uint8Array(buffer));
+  let expanded = 0;
+  const files = unzipSync(new Uint8Array(buffer), {
+    filter(entry) {
+      if (!/^ppt\/(?:slides\/slide|notesSlides\/notesSlide)\d+\.xml$/i.test(entry.name)) return false;
+      expanded += entry.originalSize;
+      if (entry.originalSize > 2_000_000 || expanded > 16_000_000)
+        throw new Error("Presentation exceeds extraction limits.");
+      return true;
+    },
+  });
   const slideNames = Object.keys(files)
     .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
     .sort((a, b) => numericOrder(a) - numericOrder(b));

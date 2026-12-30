@@ -1,7 +1,8 @@
 export type Props = {
   userId: string;
-  displayName: string;
-  email: string;
+  mode: "read" | "write";
+  root: string;
+  rootId: string;
 } & Record<string, unknown>;
 
 export type TokenRecord = {

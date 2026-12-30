@@ -1,30 +1,35 @@
+import {
+  checkedId,
+  checkLocal,
+  download,
+  fields,
+  json,
+  publicItem,
+  resolveFolder,
+  resolveItem,
+  rootItem,
+  service,
+  type Context,
+  type DriveItem,
+} from "./drive";
 import { authStateGetToken, authStatePutToken } from "./auth-state-client";
 import { extractPptxText } from "./pptx";
-import {
-  encodeGraphPath,
-  isPathInsideRoot,
-  normalizeRelativePath,
-  openJson,
-  sealJson,
-  sha256Hex,
-} from "./security";
-import type {
-  GraphCollection,
-  GraphDriveItem,
-  MicrosoftProfile,
-  TokenRecord,
-} from "./types";
+import { encodeGraphPath, normalizeRelativePath, openJson, sealJson, sha256Hex } from "./security";
+import type { GraphDriveItem, MicrosoftProfile, TokenRecord } from "./types";
 
 const GRAPH_ROOT = "https://graph.microsoft.com/v1.0";
-const TOKEN_ENDPOINT = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
-const MICROSOFT_SCOPES = [
-  "openid",
-  "profile",
-  "email",
-  "offline_access",
-  "https://graph.microsoft.com/Files.Read",
-  "https://graph.microsoft.com/User.Read",
-].join(" ");
+export const TOKEN_ENDPOINT = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+export const microsoftScopes = (env: Env) =>
+  [
+    "openid",
+    "profile",
+    "email",
+    "offline_access",
+    env.ACCESS_MODE === "write"
+      ? "https://graph.microsoft.com/Files.ReadWrite"
+      : "https://graph.microsoft.com/Files.Read",
+    "https://graph.microsoft.com/User.Read",
+  ].join(" ");
 
 const TEXT_EXTENSIONS = new Set([
   ".txt",
@@ -95,7 +100,7 @@ export async function storeTokenRecord(
     accessToken,
     refreshToken,
     expiresAt: Date.now() + Math.max(60, expiresIn - 30) * 1000,
-    scope: String(tokenBody.scope ?? MICROSOFT_SCOPES),
+    scope: String(tokenBody.scope ?? microsoftScopes(env)),
   };
   const sealed = await sealJson(env.COOKIE_ENCRYPTION_KEY, record);
   const result = await authStatePutToken(env, userId, sealed);
@@ -122,12 +127,12 @@ export async function getGraphAccessToken(env: Env, userId: string): Promise<str
       client_secret: env.MICROSOFT_CLIENT_SECRET,
       grant_type: "refresh_token",
       refresh_token: record.refreshToken,
-      scope: MICROSOFT_SCOPES,
+      scope: microsoftScopes(env),
     }),
   });
   const body = (await response.json()) as Record<string, unknown>;
-  if (!response.ok) {
-    throw new Error(`Microsoft token refresh failed: ${String(body.error_description ?? body.error ?? response.status)}`);
+  if (!response.ok || !body.access_token) {
+    throw new Error("Reconnect your Microsoft account.");
   }
 
   const refreshed: TokenRecord = {
@@ -144,28 +149,6 @@ export async function getGraphAccessToken(env: Env, userId: string): Promise<str
   return refreshed.accessToken;
 }
 
-export async function graphFetch<T>(
-  env: Env,
-  userId: string,
-  pathOrUrl: string,
-  init: RequestInit = {},
-): Promise<T> {
-  const token = await getGraphAccessToken(env, userId);
-  const url = pathOrUrl.startsWith("https://") ? pathOrUrl : `${GRAPH_ROOT}${pathOrUrl}`;
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      ...(init.headers ?? {}),
-      Authorization: `Bearer ${token}`,
-    },
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`Microsoft Graph ${response.status}: ${text.slice(0, 1000)}`);
-  }
-  return (await response.json()) as T;
-}
-
 export async function graphProfileWithToken(accessToken: string): Promise<MicrosoftProfile> {
   const response = await fetch(`${GRAPH_ROOT}/me?$select=id,displayName,mail,userPrincipalName`, {
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -176,153 +159,11 @@ export async function graphProfileWithToken(accessToken: string): Promise<Micros
   return (await response.json()) as MicrosoftProfile;
 }
 
-export function fullItemPath(item: GraphDriveItem): string {
-  const base = item.parentReference?.path ?? item.remoteItem?.parentReference?.path ?? "";
-  return `${base}/${item.name}`.replace(/\/+/g, "/");
-}
-
-export function assertItemInsideAllowedRoot(item: GraphDriveItem, rootName: string): void {
-  const path = fullItemPath(item);
-  if (!isPathInsideRoot(path, rootName)) {
-    throw new Error(`The requested item is outside the allowed OneDrive root '${rootName}'.`);
-  }
-}
-
-function compactItem(item: GraphDriveItem) {
-  return {
-    id: item.id,
-    name: item.name,
-    path: fullItemPath(item).replace(/^\/drive\/root:\//, ""),
-    type: item.folder ? "folder" : "file",
-    mimeType: item.file?.mimeType ?? null,
-    size: item.size ?? null,
-    lastModifiedDateTime: item.lastModifiedDateTime ?? null,
-    webUrl: item.webUrl ?? null,
-  };
-}
-
-function escapeSearchQuery(query: string): string {
-  return encodeURIComponent(query.replace(/'/g, "''"));
-}
-
-export async function searchAllowedRoot(
+export async function convertBufferToText(
   env: Env,
-  userId: string,
-  query: string,
-  limit: number,
-): Promise<ReturnType<typeof compactItem>[]> {
-  const selected = [
-    "id",
-    "name",
-    "webUrl",
-    "size",
-    "file",
-    "folder",
-    "parentReference",
-    "lastModifiedDateTime",
-    "eTag",
-  ].join(",");
-  let nextUrl: string | undefined = `/me/drive/root/search(q='${escapeSearchQuery(query)}')?$select=${selected}&$top=100`;
-  const matches: ReturnType<typeof compactItem>[] = [];
-  let pages = 0;
-
-  while (nextUrl && matches.length < limit && pages < 8) {
-    const result: GraphCollection<GraphDriveItem> = await graphFetch(env, userId, nextUrl);
-    for (const item of result.value) {
-      if (isPathInsideRoot(fullItemPath(item), env.ONEDRIVE_ROOT)) {
-        matches.push(compactItem(item));
-        if (matches.length >= limit) break;
-      }
-    }
-    nextUrl = result["@odata.nextLink"];
-    pages += 1;
-  }
-  return matches;
-}
-
-export async function listAllowedFolder(
-  env: Env,
-  userId: string,
-  relativePath: string,
-  limit: number,
-): Promise<ReturnType<typeof compactItem>[]> {
-  const cleanRelative = normalizeRelativePath(relativePath);
-  const combined = [env.ONEDRIVE_ROOT, cleanRelative].filter(Boolean).join("/");
-  const encoded = encodeGraphPath(combined);
-  const selected = [
-    "id",
-    "name",
-    "webUrl",
-    "size",
-    "file",
-    "folder",
-    "parentReference",
-    "lastModifiedDateTime",
-    "eTag",
-  ].join(",");
-  const result = await graphFetch<GraphCollection<GraphDriveItem>>(
-    env,
-    userId,
-    `/me/drive/root:/${encoded}:/children?$select=${selected}&$top=${Math.min(limit, 200)}`,
-  );
-  return result.value.filter((item) => isPathInsideRoot(fullItemPath(item), env.ONEDRIVE_ROOT)).map(compactItem);
-}
-
-export async function getAllowedItem(
-  env: Env,
-  userId: string,
-  itemId: string,
-): Promise<GraphDriveItem> {
-  const selected = [
-    "id",
-    "name",
-    "webUrl",
-    "size",
-    "file",
-    "folder",
-    "parentReference",
-    "lastModifiedDateTime",
-    "eTag",
-  ].join(",");
-  const item = await graphFetch<GraphDriveItem>(
-    env,
-    userId,
-    `/me/drive/items/${encodeURIComponent(itemId)}?$select=${selected}`,
-  );
-  assertItemInsideAllowedRoot(item, env.ONEDRIVE_ROOT);
-  return item;
-}
-
-async function downloadAllowedItem(
-  env: Env,
-  userId: string,
   item: GraphDriveItem,
-): Promise<ArrayBuffer> {
-  assertItemInsideAllowedRoot(item, env.ONEDRIVE_ROOT);
-  const maxBytes = Math.max(1, Number(env.MAX_FILE_MB || 20)) * 1024 * 1024;
-  if ((item.size ?? 0) > maxBytes) {
-    throw new Error(`File is larger than the configured ${env.MAX_FILE_MB || 20} MB read limit.`);
-  }
-  const token = await getGraphAccessToken(env, userId);
-  const response = await fetch(
-    `${GRAPH_ROOT}/me/drive/items/${encodeURIComponent(item.id)}/content`,
-    { headers: { Authorization: `Bearer ${token}` }, redirect: "follow" },
-  );
-  if (!response.ok) {
-    throw new Error(`OneDrive download failed: ${response.status}`);
-  }
-  const contentLength = Number(response.headers.get("content-length") ?? 0);
-  if (contentLength > maxBytes) {
-    throw new Error(`Downloaded file exceeds the configured ${env.MAX_FILE_MB || 20} MB read limit.`);
-  }
-  return response.arrayBuffer();
-}
-
-function cacheKey(userId: string, item: GraphDriveItem, etagHash: string): string {
-  return `doc-cache:${userId}:${item.id}:${etagHash}`;
-}
-
-async function convertBufferToText(env: Env, item: GraphDriveItem, buffer: ArrayBuffer): Promise<string> {
+  buffer: ArrayBuffer,
+): Promise<string> {
   const extension = extensionOf(item.name);
   if (TEXT_EXTENSIONS.has(extension)) {
     return new TextDecoder("utf-8", { fatal: false }).decode(buffer);
@@ -341,71 +182,121 @@ async function convertBufferToText(env: Env, item: GraphDriveItem, buffer: Array
     blob: new Blob([buffer], { type: item.file?.mimeType ?? "application/octet-stream" }),
   })) as { format?: string; data?: string; error?: string };
   if (result.format === "error" || !result.data) {
-    throw new Error(`Cloudflare document conversion failed: ${result.error ?? "no text returned"}`);
+    throw new Error("Cloudflare could not extract text from this document.");
   }
   return result.data;
 }
 
-export async function readAllowedFile(
-  env: Env,
-  userId: string,
-  itemId: string,
-  startChar: number,
-  requestedChars: number,
-) {
-  const item = await getAllowedItem(env, userId, itemId);
-  if (item.folder) throw new Error("The requested item is a folder, not a file.");
-
-  const etagHash = await sha256Hex(item.eTag ?? `${item.lastModifiedDateTime}:${item.size}`);
-  const key = cacheKey(userId, item, etagHash);
-  let text = await env.OAUTH_KV.get(key);
-  let cached = true;
-  if (text === null) {
-    cached = false;
-    const buffer = await downloadAllowedItem(env, userId, item);
-    text = await convertBufferToText(env, item, buffer);
-    const cacheTtl = Math.max(0, Number(env.CACHE_TTL_SECONDS || 604800));
-    if (cacheTtl > 0 && text.length <= 10_000_000) {
-      await env.OAUTH_KV.put(key, text, { expirationTtl: cacheTtl });
-    }
+type Query = { kind: "search"; query: string } | { kind: "list"; folderId: string };
+type Page = { value: DriveItem[]; "@odata.nextLink"?: string };
+type PageToken = { owner: string; expires: number; operation: string; next: string };
+function localNext(next: string, root: DriveItem) {
+  const canonical = service + "/drives/" + encodeURIComponent(root.parentReference!.driveId!) + "/";
+  if (next.startsWith(canonical)) next = service + "/me/drive/" + next.slice(canonical.length);
+  if (!next.startsWith(service + "/me/drive/") || next.length > 8192)
+    throw new Error("Unexpected Microsoft pagination response.");
+  return next.slice(service.length);
+}
+export async function page(c: Context, query: Query, limit: number, cursor?: string) {
+  const root = await rootItem(c);
+  const folder = query.kind === "list" ? await resolveFolder(c, query.folderId) : null;
+  const operation = await sha256Hex(JSON.stringify([root.id, query, limit]));
+  let path =
+    query.kind === "search"
+      ? "/me/drive/root/search(q='" +
+        encodeURIComponent(query.query.trim().replace(/'/g, "''")).replace(/'/g, "%27") +
+        "')"
+      : "/me/drive/items/" + checkedId(folder!.id) + "/children";
+  path += "?$select=" + fields + "&$top=" + limit;
+  if (cursor) {
+    const state = await openJson<PageToken>(c.env.COOKIE_ENCRYPTION_KEY, cursor).catch(() => null);
+    if (!state || state.owner !== c.userId || state.expires < Date.now() || state.operation !== operation)
+      throw new Error("Start a new search or reuse the original page parameters.");
+    path = localNext(state.next, root);
   }
+  const result = await json<Page>(c, path);
+  const items = [];
+  const verifiedParents = new Set([root.id]);
+  for (const item of result.value) {
+    if (
+      item.remoteItem ||
+      item.deleted ||
+      item.package ||
+      !item.parentReference?.driveId ||
+      item.parentReference.driveId !== root.parentReference?.driveId
+    )
+      continue;
+    if (folder && item.parentReference.id !== folder.id) continue;
+    if (!folder && c.env.ONEDRIVE_ROOT !== "/") {
+      const parent = item.parentReference.path ?? "";
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(parent).toLowerCase();
+      } catch {
+        continue;
+      }
+      const marker = "/root:/" + c.env.ONEDRIVE_ROOT.toLowerCase();
+      const suffix = decoded.replace(/^\/(?:drive|drives\/[^/]+)\//, "/");
+      if (suffix !== marker && !suffix.startsWith(marker + "/")) continue;
+      // Indexed paths may be stale or ambiguous. Check actual ancestry once per parent.
+      const parentId = item.parentReference.id;
+      if (!parentId) continue;
+      if (!verifiedParents.has(parentId)) {
+        try {
+          await resolveFolder(c, parentId);
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            ["Item is outside the configured folder.", "Item not found or unavailable."].includes(
+              error.message,
+            )
+          )
+            continue;
+          throw error;
+        }
+        verifiedParents.add(parentId);
+      }
+    }
+    checkLocal(item, root);
+    items.push(publicItem(item));
+  }
+  const next = result["@odata.nextLink"];
+  if (next) localNext(next, root);
+  const nextCursor = next
+    ? await sealJson(c.env.COOKIE_ENCRYPTION_KEY, {
+        owner: c.userId,
+        expires: Date.now() + 900000,
+        operation,
+        next,
+      })
+    : null;
+  return { results: items, nextCursor, hasMore: Boolean(next) };
+}
 
-  const safeStart = Math.max(0, Math.floor(startChar));
-  const configuredMax = Math.max(1000, Number(env.MAX_READ_CHARS || 50_000));
-  const safeLength = Math.min(Math.max(1000, Math.floor(requestedChars)), configuredMax);
-  const end = Math.min(text.length, safeStart + safeLength);
+export async function listByPath(c: Context, path: string, folderId?: string) {
+  if (folderId && path) throw new Error("Supply either a relative folder path or a folder ID.");
+  if (folderId) return folderId;
+  const relative = normalizeRelativePath(path);
+  if (!relative) return "root";
+  const root = await rootItem(c);
+  const folder = await json<DriveItem>(
+    c,
+    "/me/drive/items/" + checkedId(root.id) + ":/" + encodeGraphPath(relative) + "?$select=id",
+  );
+  return folder.id;
+}
+export async function readAllowedFile(c: Context, itemId: string, startChar: number, maxChars: number) {
+  const item = await resolveItem(c, itemId);
+  const bytes = await download(c, item, Math.min(20, Number(c.env.MAX_FILE_MB) || 20) * 1024 * 1024);
+  const text = await convertBufferToText(c.env, item, bytes.buffer as ArrayBuffer);
+  const start = Math.min(text.length, startChar);
+  const end = Math.min(text.length, start + maxChars);
   return {
-    ...compactItem(item),
-    text: text.slice(safeStart, end),
-    startChar: safeStart,
+    ...publicItem(item),
+    text: text.slice(start, end),
+    startChar: start,
     endChar: end,
     totalChars: text.length,
     nextStartChar: end < text.length ? end : null,
-    cached,
   };
 }
-
-export async function getConnectionStatus(env: Env, userId: string) {
-  const profile = await graphFetch<MicrosoftProfile>(
-    env,
-    userId,
-    "/me?$select=id,displayName,mail,userPrincipalName",
-  );
-  const root = await graphFetch<GraphDriveItem>(
-    env,
-    userId,
-    `/me/drive/root:/${encodeGraphPath(env.ONEDRIVE_ROOT)}?$select=id,name,webUrl,parentReference,folder,lastModifiedDateTime`,
-  );
-  assertItemInsideAllowedRoot(root, env.ONEDRIVE_ROOT);
-  return {
-    connected: true,
-    displayName: profile.displayName ?? null,
-    allowedRoot: env.ONEDRIVE_ROOT,
-    rootId: root.id,
-    rootWebUrl: root.webUrl ?? null,
-    snapshotRequired: false,
-    accessMode: "live Microsoft Graph search and on-demand document conversion",
-  };
-}
-
-export { MICROSOFT_SCOPES, TOKEN_ENDPOINT };

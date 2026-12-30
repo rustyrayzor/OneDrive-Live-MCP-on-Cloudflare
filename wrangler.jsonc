@@ -1,23 +1,30 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "onedrive-live-mcp",
+  "name": "rayzor-onedrive-mcp",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-13",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
   "vars": {
-    "CONNECTOR_NAME": "OneDrive Live MCP",
-    "ONEDRIVE_ROOT": "REPLACE_WITH_ALLOWED_ONEDRIVE_FOLDER",
+    "CONNECTOR_NAME": "Rayzor OneDrive Personal",
+    "ACCESS_MODE": "read",
+    "ONEDRIVE_ROOT": "Documents",
     "MAX_FILE_MB": "20",
-    "MAX_READ_CHARS": "50000",
-    "CACHE_TTL_SECONDS": "604800"
+    "MCP_REDIRECT_URIS": "https://hub.example.org/oauth/callback",
+    "ALLOW_WHOLE_DRIVE": "false"
   },
   "migrations": [
     {
-      "new_sqlite_classes": ["OneDriveMCP"],
+      "new_sqlite_classes": [
+        "OneDriveMCP"
+      ],
       "tag": "v1"
     },
     {
-      "new_sqlite_classes": ["AuthState"],
+      "new_sqlite_classes": [
+        "AuthState"
+      ],
       "tag": "v2"
     }
   ],
@@ -43,9 +50,11 @@
     "binding": "AI"
   },
   "observability": {
-    "enabled": true
+    "enabled": false
   },
   "dev": {
     "port": 8788
-  }
+  },
+  "preview_urls": false,
+  "workers_dev": true
 }

@@ -1,6 +1,25 @@
+import { rootPath, safeName } from "./drive";
+import { normalizeRelativePath } from "./security";
+type Choice = { mode: "read" | "write"; root: string };
+export function connectionChoice(form: FormData, maximum: string, whole = false): Choice | null {
+  const mode = form.get("mode");
+  if (mode !== "read" && (mode !== "write" || maximum !== "write")) return null;
+  if (form.get("location") === "drive") return whole ? { mode, root: "/" } : null;
+  if (form.get("location") !== "folder") return null;
+  const value = form.get("folder");
+  if (typeof value !== "string" || !value.trim() || value.length > 800) return null;
+  try {
+    const root = normalizeRelativePath(value);
+    if (!root) return null;
+    root.split("/").forEach(safeName);
+    return { mode, root };
+  } catch {
+    return null;
+  }
+}
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { Hono } from "hono";
-import { graphProfileWithToken, MICROSOFT_SCOPES, storeTokenRecord, TOKEN_ENDPOINT } from "./graph";
+import { graphProfileWithToken, microsoftScopes, storeTokenRecord, TOKEN_ENDPOINT } from "./graph";
 import {
   classifyAuthorizeCsrf,
   clearCookie,
@@ -24,7 +43,10 @@ function renderConsentPage(
   csrfToken: string,
   scriptNonce: string,
   connectorName: string,
-  rootName: string,
+  canWrite: boolean,
+  whole: boolean,
+  target: string,
+  defaultFolder: string,
 ): Response {
   const html = `<!doctype html>
 <html lang="en">
@@ -33,24 +55,32 @@ function renderConsentPage(
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Authorize ${htmlEscape(connectorName)}</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 680px; margin: 4rem auto; padding: 0 1rem; line-height: 1.5; }
-    .card { border: 1px solid #ddd; border-radius: 14px; padding: 1.5rem; }
-    button { font: inherit; padding: .7rem 1rem; border: 0; border-radius: 8px; cursor: pointer; }
-    .approve { background: #111; color: white; }
-    .approve:disabled { opacity: .7; cursor: wait; }
-    .muted { color: #555; }
-    #status { margin-top: 1rem; min-height: 1.25rem; }
-    #status[hidden] { display: none; }
+    *{box-sizing:border-box}body{background:#f2f6fa;color:#132d42;font:16px/1.5 system-ui,sans-serif;margin:0;padding:5vh 1rem}
+    .card{max-width:560px;margin:auto;background:white;border:1px solid #d5e0ea;border-radius:18px;padding:clamp(20px,5vw,36px);box-shadow:0 14px 44px #1937550c}
+    h1{font-size:1.55rem;letter-spacing:-.04em;margin:0 0 10px}
+    p{margin:6px 0 15px}label{display:block;margin:10px 0}fieldset{border:0;padding:0;margin:18px 0}legend{font-weight:700;padding:0}
+    input{accent-color:#005ea3}input[type=text]{display:block;font:inherit;width:100%;border-radius:7px;border:1px solid #8097aa;padding:9px 12px}
+    .muted{color:#466075;font-size:.88rem}button{font:inherit;font-weight:650;border:0;border-radius:8px;background:#075d98;color:white;width:100%;padding:12px;cursor:pointer}button:disabled{opacity:.65}
   </style>
 </head>
 <body>
   <div class="card">
     <h1>${htmlEscape(connectorName)}</h1>
-    <p><strong>${htmlEscape(clientName)}</strong> requests read-only access to tools that search and read files under the OneDrive folder <strong>${htmlEscape(rootName)}</strong>.</p>
-    <p class="muted">The server cannot upload, edit, move, share, or delete files. Microsoft will show its own consent screen next.</p>
+    <p>Connect a personal Microsoft account to <strong>${htmlEscape(clientName)}</strong>.</p>
+    <p class="muted">You will return to ${htmlEscape(target)}. Only continue if you started this connection. Agents using the same gateway identity share this access.</p>
     <form id="consent-form" method="post" action="/authorize" accept-charset="utf-8">
       <input type="hidden" name="approval_id" value="${htmlEscape(approvalId)}">
       <input type="hidden" name="csrf_token" value="${htmlEscape(csrfToken)}">
+      <fieldset><legend>Choose access</legend>
+        <label><input type="radio" name="mode" value="read" checked> Read files and download copies</label>
+        ${canWrite ? '<label><input type="radio" name="mode" value="write"> Also create, edit, move, share, restore and recycle files</label>' : ""}
+      </fieldset>
+      <fieldset><legend>Choose a location</legend>
+        <label><input type="radio" name="location" value="folder" checked> One existing folder and its contents</label>
+        <input type="text" name="folder" aria-label="OneDrive folder path" maxlength="800" value="${htmlEscape(defaultFolder)}" placeholder="Documents/Project">
+        ${whole ? '<label><input type="radio" name="location" value="drive"> My whole personal OneDrive</label>' : ""}
+      </fieldset>
+      <p class="muted">Microsoft grants account-wide file access. This connector enforces the folder choice. Cloudflare processes requested documents and stores encrypted authorization data. Activity history retains tool names, dates and outcomes for 30 days.</p>
       <button class="approve" id="continue-btn" type="submit">Continue to Microsoft</button>
     </form>
     <p class="muted" id="status" hidden aria-live="polite"></p>
@@ -96,7 +126,7 @@ app.get("/", (c: any) =>
     name: c.env.CONNECTOR_NAME || "OneDrive Live MCP",
     mcp: "/mcp",
     authorization: "/authorize",
-    readOnly: true,
+    userChoosesAccess: true,
     snapshotRequired: false,
   }),
 );
@@ -105,6 +135,12 @@ app.get("/authorize", async (c: any) => {
   const oauthRequest = await c.env.OAUTH_PROVIDER.parseAuthRequest(c.req.raw);
   if (!oauthRequest.clientId) return c.text("Invalid OAuth client request", 400);
 
+  if (
+    !c.env.MCP_REDIRECT_URIS.split(",").includes(oauthRequest.redirectUri) ||
+    !oauthRequest.codeChallenge ||
+    oauthRequest.codeChallengeMethod !== "S256"
+  )
+    return c.text("An approved redirect and S256 PKCE are required.", 400);
   const client = await c.env.OAUTH_PROVIDER.lookupClient(oauthRequest.clientId);
   const { approvalId, csrfToken } = await createApproval(c.env, oauthRequest);
   const scriptNonce = crypto.randomUUID().replace(/-/g, "");
@@ -117,17 +153,17 @@ app.get("/authorize", async (c: any) => {
     colo: requestColo(c.req.raw),
   });
   const response = renderConsentPage(
-    client?.clientName ?? "ChatGPT",
+    client?.clientName ?? "MCP client",
     approvalId,
     csrfToken,
     scriptNonce,
     c.env.CONNECTOR_NAME || "OneDrive Live MCP",
-    c.env.ONEDRIVE_ROOT,
+    c.env.ACCESS_MODE === "write",
+    c.env.ALLOW_WHOLE_DRIVE === "true",
+    new URL(oauthRequest.redirectUri).host,
+    c.env.ONEDRIVE_ROOT || "Documents",
   );
-  response.headers.append(
-    "Set-Cookie",
-    secureCookie("__Host-MCP-CSRF", csrfToken, 600),
-  );
+  response.headers.append("Set-Cookie", secureCookie("__Host-MCP-CSRF", csrfToken, 600));
   return response;
 });
 
@@ -200,10 +236,21 @@ app.post("/authorize", async (c: any) => {
     return c.text("Authorization request expired", 400);
   }
 
+  if (!c.env.MICROSOFT_CLIENT_ID || !c.env.MICROSOFT_CLIENT_SECRET || !c.env.COOKIE_ENCRYPTION_KEY)
+    return c.text(
+      "Microsoft sign-in is awaiting the service app registration. Please reconnect after setup.",
+      503,
+    );
+  const choice = connectionChoice(form, c.env.ACCESS_MODE, c.env.ALLOW_WHOLE_DRIVE === "true");
+  if (!choice)
+    return c.text(
+      "Choose a valid access level and an existing folder path or the whole drive. Restart the connection.",
+      400,
+    );
   let state: string;
   let cookie: string;
   try {
-    ({ state, cookie } = await storeMicrosoftState(c.env, approval.request));
+    ({ state, cookie } = await storeMicrosoftState(c.env, Object.assign(approval.request, { choice })));
   } catch {
     logAuth("authorize_post_ms_state_failed", {
       method: "POST",
@@ -222,7 +269,7 @@ app.post("/authorize", async (c: any) => {
   upstream.searchParams.set("response_type", "code");
   upstream.searchParams.set("redirect_uri", callback);
   upstream.searchParams.set("response_mode", "query");
-  upstream.searchParams.set("scope", MICROSOFT_SCOPES);
+  upstream.searchParams.set("scope", microsoftScopes({ ...c.env, ACCESS_MODE: choice.mode }));
   upstream.searchParams.set("state", state);
   upstream.searchParams.set("prompt", "select_account");
 
@@ -257,10 +304,7 @@ app.get("/callback", async (c: any) => {
       success: false,
       colo,
     });
-    return c.text(
-      `Microsoft authorization failed: ${url.searchParams.get("error_description") ?? upstreamError}`,
-      400,
-    );
+    return c.text("Microsoft sign-in was cancelled or failed. Start a new connection.", 400);
   }
 
   const code = url.searchParams.get("code");
@@ -291,6 +335,15 @@ app.get("/callback", async (c: any) => {
   }
 
   const callback = new URL("/callback", c.req.url).href;
+  const { choice, ...approved } = oauth.request as typeof oauth.request & { choice: Choice };
+  if (
+    !choice ||
+    (choice.root === "/" && c.env.ALLOW_WHOLE_DRIVE !== "true") ||
+    (choice.mode === "write" && c.env.ACCESS_MODE !== "write") ||
+    !c.env.MCP_REDIRECT_URIS.split(",").includes(approved.redirectUri)
+  )
+    return c.text("Restart the connection to confirm access.", 400);
+  const grantEnv: Env = { ...c.env, ACCESS_MODE: choice.mode, ONEDRIVE_ROOT: choice.root };
   const tokenResponse = await fetch(TOKEN_ENDPOINT, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -300,7 +353,7 @@ app.get("/callback", async (c: any) => {
       code,
       redirect_uri: callback,
       grant_type: "authorization_code",
-      scope: MICROSOFT_SCOPES,
+      scope: microsoftScopes(grantEnv),
     }),
   });
   const tokenBody = (await tokenResponse.json()) as Record<string, unknown>;
@@ -312,37 +365,41 @@ app.get("/callback", async (c: any) => {
       success: false,
       colo,
     });
-    return c.text(
-      `Microsoft token exchange failed: ${String(tokenBody.error_description ?? tokenBody.error ?? tokenResponse.status)}`,
-      500,
-    );
+    return c.text("Microsoft could not confirm this sign-in. Start a new connection.", 500);
   }
 
   const accessToken = String(tokenBody.access_token);
   const profile = await graphProfileWithToken(accessToken);
-  if (profile.id.toLocaleLowerCase("en") !== c.env.OWNER_MICROSOFT_ID.toLocaleLowerCase("en")) {
-    logAuth("callback_owner_rejected", {
-      method: "GET",
-      path: "/callback",
-      stage: "owner_rejected",
-      success: false,
-      colo,
-    });
-    return c.text("This Microsoft account is not authorized for this private connector.", 403);
-  }
-
-  await storeTokenRecord(c.env, profile.id, tokenBody);
-  const email = profile.mail ?? profile.userPrincipalName ?? "";
-  const { redirectTo } = await c.env.OAUTH_PROVIDER.completeAuthorization({
-    request: oauth.request,
-    userId: profile.id,
-    metadata: { label: profile.displayName ?? email ?? profile.id },
-    scope: oauth.request.scope,
-    props: {
-      userId: profile.id,
-      displayName: profile.displayName ?? email ?? profile.id,
-      email,
+  if (!profile.id) return c.text("A personal OneDrive profile is required.", 403);
+  const selected = await fetch(
+    "https://graph.microsoft.com/v1.0" + rootPath(grantEnv) + "?$select=id,folder,remoteItem,parentReference",
+    {
+      headers: { Authorization: "Bearer " + accessToken },
+      redirect: "manual",
     },
+  );
+  if (!selected.ok)
+    return c.text(
+      "Unable to open your selected OneDrive location. Restart and select an existing folder.",
+      400,
+    );
+  const item = await selected.json<{
+    id: string;
+    folder?: object;
+    remoteItem?: object;
+    parentReference?: { driveId?: string };
+  }>();
+  if (!item.folder || item.remoteItem || !item.parentReference?.driveId || !item.id)
+    return c.text("Select a folder in your own OneDrive.", 400);
+  // Separate account, permissions and root for every consent, including reconnects.
+  const grantId = crypto.randomUUID();
+  await storeTokenRecord(grantEnv, grantId, tokenBody);
+  const { redirectTo } = await c.env.OAUTH_PROVIDER.completeAuthorization({
+    request: approved,
+    userId: grantId,
+    metadata: { label: profile.displayName || "OneDrive Personal" },
+    scope: approved.scope,
+    props: { userId: grantId, root: choice.root, rootId: item.id, mode: choice.mode },
   });
 
   logAuth("callback_complete", {
@@ -360,6 +417,15 @@ app.get("/callback", async (c: any) => {
   return new Response(null, { status: 302, headers });
 });
 
-app.get("/health", (c: any) => c.json({ ok: true, mcp: "/mcp", authState: true }));
+app.get("/health", (c: any) =>
+  c.json({
+    ok: true,
+    mcp: "/mcp",
+    version: "1.0.0",
+    signInConfigured: Boolean(
+      c.env.MICROSOFT_CLIENT_ID && c.env.MICROSOFT_CLIENT_SECRET && c.env.COOKIE_ENCRYPTION_KEY,
+    ),
+  }),
+);
 
 export { app as MicrosoftAuthHandler };

@@ -61,18 +61,18 @@ export function putTokenEnvelope(
   records.set(keyFor("ms-token", userId), {
     kind: "ms-token",
     value: sealed,
-    expiresAt: null,
+    expiresAt: Date.now() + 31 * 86400_000,
   });
   return { ok: true, found: true, expired: false, stage: "put_token_ok" };
 }
 
-export function getTokenEnvelope(
-  records: Map<string, StoredEnvelope>,
-  userId: string,
-): AuthStateOpResult {
+export function getTokenEnvelope(records: Map<string, StoredEnvelope>, userId: string): AuthStateOpResult {
   const envelope = records.get(keyFor("ms-token", userId));
   if (!envelope) {
     return { ok: false, found: false, expired: false, stage: "get_token_missing" };
+  }
+  if (envelope.expiresAt === null || envelope.expiresAt <= Date.now()) {
+    return { ok: false, found: true, expired: true, stage: "get_token_expired" };
   }
   return {
     ok: true,
